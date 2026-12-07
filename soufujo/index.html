@@ -99,6 +99,15 @@
   .env-fields{margin:0;}
   .sub-title{margin:0 0 12px;color:var(--navy);font-size:15px;font-weight:800;}
   .zip-input{max-width:210px;}
+  /* 郵便番号 ⇄ 住所の結果（住所を入れた・候補を選ぶ・合っていない） */
+  .zip-status{margin:-6px 0 14px;padding:8px 11px;border-radius:8px;background:#eef6ff;border:1px solid #cfe0fb;
+    color:#1d4580;font-size:14px;line-height:1.65;font-weight:500;overflow-wrap:anywhere;}
+  .zip-status.is-warn{background:#fff8e6;border-color:#f3dca4;color:#6b4a00;}
+  .zip-choices{display:flex;flex-wrap:wrap;gap:6px;margin-top:7px;}
+  .zip-choice{border:1px solid #9db4dd;border-radius:7px;background:#fff;padding:6px 11px;color:var(--navy);
+    font-size:14px;font-weight:800;line-height:1.4;text-align:left;cursor:pointer;}
+  .zip-choice:hover{border-color:var(--blue);background:#f3f7ff;}
+  .zip-choice:focus-visible{outline:3px solid rgba(37,99,235,.32);outline-offset:1px;}
 
   /* 同封書類 */
   .doc-list{display:grid;gap:6px;}
@@ -496,15 +505,17 @@
       <div class="sub-fields env-fields">
         <p class="sub-title">封筒（送付用）のあて先</p>
         <label class="field"><span class="field-label">郵便番号<span class="tag-opt">封筒用</span></span>
-          <input id="zip-input" class="zip-input" type="text" inputmode="numeric" autocomplete="off" maxlength="10" placeholder="例）824-0000" />
+          <input id="zip-input" class="zip-input" type="text" inputmode="numeric" autocomplete="off" maxlength="10" placeholder="例）8240000" />
         </label>
+        <div id="zip-status" class="zip-status hidden" role="status" aria-live="polite"></div>
         <label class="field"><span class="field-label">住所<span class="tag-opt">封筒用</span></span>
           <input id="addr1-input" type="text" autocomplete="off" placeholder="例）福岡県行橋市〇〇1-2-3" />
         </label>
         <label class="field"><span class="field-label">建物名・部屋番号など<span class="tag-opt">任意</span></span>
           <input id="addr2-input" type="text" autocomplete="off" placeholder="例）〇〇マンション101号" />
         </label>
-        <p class="hint">お送りする封筒の宛名（A4上半分）に印刷されます。送付状には載らず、この端末にも保存されません。<button type="button" class="link-btn goto-env">封筒を確認する</button></p>
+        <p class="hint">郵便番号（ハイフンなしの7桁でかまいません）を入れると住所が自動で入ります。先に住所を入れると、郵便番号が自動で入ります。</p>
+        <p class="hint" style="margin-top:6px">お送りする封筒の宛名（A4上半分）に印刷されます。送付状には載らず、この端末にも保存されません。<button type="button" class="link-btn goto-env">封筒を確認する</button></p>
       </div>
     </div>
 
@@ -1587,6 +1598,7 @@
     zipInput.value = '';
     addr1Input.value = '';
     addr2Input.value = '';
+    resetZipLookup();
     fubiDocInput.value = DEFAULT_FUBI_DOC;
     fubiDetailInput.value = '';
     extraNotes.value = '';
@@ -1594,6 +1606,408 @@
     hideError();
     applyTemplate(state.template, true);
     userInput.focus();
+  }
+
+  // ---------- 郵便番号 ⇄ 住所（日本郵便のデータを zip/ に都道府県ごとに置いている。作り方は tools/build_zip_data.py） ----------
+  var ZIP_DATA_URL = 'zip/';
+  var zipStatus = $('zip-status');
+  var zipData = { index: null, indexPromise: null, prefs: {}, cityMap: null, cityMax: 0 };
+  // 自動で入れた値。ユーザーが書き換えていなければ、次の検索の結果で入れ替えてよい
+  var zipAuto = { zip: '', addr: '' };
+  var zipLooked = '';   // 住所を調べ終えた郵便番号（同じ番号で何度も調べない）
+  var zipSeq = 0;       // 古い検索の結果で上書きしないための番号
+
+  function fetchJson(path){
+    return fetch(ZIP_DATA_URL + path).then(function(res){
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      return res.json();
+    });
+  }
+  function loadZipIndex(){
+    if (!zipData.indexPromise) {
+      zipData.indexPromise = fetchJson('index.json').then(function(index){ zipData.index = index; return index; });
+      zipData.indexPromise.catch(function(){ zipData.indexPromise = null; });
+    }
+    return zipData.indexPromise;
+  }
+  function loadZipPref(code){
+    if (!zipData.prefs[code]) {
+      zipData.prefs[code] = fetchJson(pad2(code) + '.json?v=' + encodeURIComponent(zipData.index.v || '')).then(function(body){
+        var cities = Object.create(null);
+        body.c.forEach(function(entry){
+          cities[entry[0]] = entry[1].map(function(r){
+            return { zip: r[0], town: r[1], note: r[2] || '', key: townKey(r[1]) };
+          });
+        });
+        return { code: code, name: body.p, cities: cities };
+      });
+      zipData.prefs[code].catch(function(){ delete zipData.prefs[code]; });
+    }
+    return zipData.prefs[code];
+  }
+
+  // 住所の表記ゆれをそろえる（全角英数→半角、空白を取る、ヶ→ケ、ノ→の、数字の間のー→-）
+  function normAddr(value){
+    return String(value || '')
+      .replace(/[！-～]/g, function(c){ return String.fromCharCode(c.charCodeAt(0) - 0xFEE0); })
+      .replace(/[\s　]+/g, '')
+      .replace(/[ヶヵｹ]/g, 'ケ').replace(/ノ/g, 'の').replace(/﨑/g, '崎').replace(/髙/g, '高')
+      .replace(/[‐‑‒–—―−ｰ]/g, '-')
+      .replace(/(\d)ー(?=\d)/g, '$1-');
+  }
+  // 「大字」は書いても書かなくても同じ（「画図町大字下無田」＝「画図町下無田」）
+  function stripAza(s){ return s.replace(/大字/g, '').replace(/^字/, ''); }
+  function townKey(town){ return stripAza(normAddr(town)); }
+
+  // 市区町村名→都道府県。「京都郡苅田町」は「苅田町」でも、「福岡市東区」は「福岡市」でも引けるようにする
+  function cityMap(){
+    if (zipData.cityMap) return zipData.cityMap;
+    var map = Object.create(null), max = 0;
+    function add(key, code, city){
+      var list = map[key] || (map[key] = []);
+      list.push({ code: code, city: city });
+      if (key.length > max) max = key.length;
+    }
+    Object.keys(zipData.index.c).forEach(function(k){
+      zipData.index.c[k].forEach(function(city){
+        var key = normAddr(city), m;
+        add(key, +k, city);
+        if ((m = /^.+?郡(.+[町村])$/.exec(key))) add(m[1], +k, city);
+        if ((m = /^(.+?市).+区$/.exec(key))) add(m[1], +k, city);
+      });
+    });
+    zipData.cityMax = max;
+    return (zipData.cityMap = map);
+  }
+  function prefOf(s){
+    var prefs = zipData.index.p;
+    for (var i = 0; i < prefs.length; i++) {
+      if (s.indexOf(prefs[i]) === 0) return { code: i + 1, rest: s.slice(prefs[i].length) };
+    }
+    return { code: 0, rest: s };
+  }
+  // いちばん長く合う市区町村名を探す（都道府県が分かっていればその中だけ）
+  function matchCities(s, code){
+    var map = cityMap();
+    for (var len = Math.min(s.length, zipData.cityMax); len >= 2; len--) {
+      var hits = (map[s.slice(0, len)] || []).filter(function(h){ return !code || h.code === code; });
+      if (hits.length) return { rest: s.slice(len), hits: hits };
+    }
+    return null;
+  }
+
+  // 町名のあとの「3丁目」「3-11-21」「1327番地」などを読む
+  function kanjiNumber(k){
+    var d = '〇一二三四五六七八九';
+    if (k === '十') return 10;
+    var i = k.indexOf('十');
+    if (i < 0) return d.indexOf(k.charAt(0));
+    return (i === 0 ? 1 : d.indexOf(k.charAt(0))) * 10 + (k.length > i + 1 ? d.indexOf(k.charAt(i + 1)) : 0);
+  }
+  function readNumbers(after){
+    var a = after.replace(/^([一二三四五六七八九十]+)丁目/, function(all, k){ return kanjiNumber(k) + '丁目'; });
+    var m;
+    if ((m = /^(\d+)丁目/.exec(a))) return { chome: +m[1], sure: true, first: +m[1] };
+    if ((m = /^(\d+)-\d+-\d+/.exec(a))) return { chome: +m[1], sure: true, first: +m[1] };
+    if ((m = /^(\d+)-\d+/.exec(a))) return { chome: +m[1], sure: false, first: +m[1] };
+    if ((m = /^(\d+)/.exec(a))) return { chome: null, noChome: true, first: +m[1] };
+    return { chome: null, first: null };
+  }
+  // 同じ町名に郵便番号がいくつかあるとき、日本郵便のかっこ書き（注記）で絞る
+  function noteVerdict(note, after, num, aza){
+    if (!note) return 'plain';
+    if (note === 'その他' || /除く/.test(note) || note === '地階・階層不明') return 'fallback';
+    if (note === '丁目') return num.chome !== null && num.sure ? 'yes' : num.noChome ? 'no' : 'unknown';
+    if (note === '大字' || note === '番地') return aza || num.noChome ? 'yes' : num.chome !== null && num.sure ? 'no' : 'unknown';
+    var floor = /^(\d+)階$/.exec(note);
+    if (floor) return after.indexOf(floor[1] + '階') >= 0 ? 'yes' : 'no';
+    var segs = note.split('、'), unit = '', results = [];
+    for (var i = segs.length - 1; i >= 0 && !unit; i--) {
+      var u = /^\d+(?:〜\d+)?(丁目|番地|番|号)$/.exec(segs[i]);
+      if (u) unit = u[1];
+    }
+    var name = stripAza(after);
+    segs.forEach(function(seg){
+      var m = /^(\d+)(?:〜(\d+))?(丁目|番地|番|号)?$/.exec(seg);
+      if (m) {
+        var lo = +m[1], hi = m[2] ? +m[2] : lo, kind = m[3] || unit, v;
+        if (kind === '丁目') v = num.chome !== null ? num.chome : (num.noChome ? -1 : null);
+        else if (kind === '号') v = null;
+        else v = num.chome !== null && num.sure && /丁目/.test(after) ? null : num.first;
+        results.push(v === null ? 'unknown' : (v >= lo && v <= hi ? 'yes' : 'no'));
+      } else if (!/\d/.test(seg)) {
+        var key = townKey(seg.replace(/[「」]/g, ''));
+        results.push(key && name.indexOf(key) === 0 ? 'yes' : 'no');
+      } else {
+        var named = /「(.+?)」/.exec(seg);
+        results.push(named && after.indexOf(normAddr(named[1])) >= 0 ? 'yes' : 'unknown');
+      }
+    });
+    if (results.indexOf('yes') >= 0) return 'yes';
+    return results.indexOf('unknown') >= 0 ? 'unknown' : 'no';
+  }
+  function matchTown(pref, cities, rest){
+    var aza = /大字/.test(rest), r = stripAza(rest), best = [], bestLen = 0, target = r;
+    function scan(text, keyOf){
+      cities.forEach(function(city){
+        pref.cities[city].forEach(function(row){
+          if (!row.key || row.note === '*' || row.note === '#') return;
+          var key = keyOf(row.key, text);
+          if (!key || key.length < bestLen || text.indexOf(key) !== 0) return;
+          if (key.length > bestLen) { best = []; bestLen = key.length; }
+          best.push({ city: city, row: row });
+        });
+      });
+      if (best.length) target = text;
+    }
+    scan(r, function(key){ return key; });
+    // 「門樋町」を「門樋」と書いたとき（すぐ後ろが番地の数字なら同じ町とみなす）
+    if (!best.length) scan(r, function(key, text){
+      if (key.length < 3 || key.slice(-1) !== '町') return '';
+      key = key.slice(0, -1);
+      return /^[\d一二三四五六七八九十]/.test(text.slice(key.length)) ? key : '';
+    });
+    // 「画図町字下無田」のように途中に「字」を書いたとき
+    if (!best.length && r.indexOf('字') >= 0) scan(r.replace(/字/g, ''), function(key){ return key.replace(/字/g, ''); });
+    if (!best.length) {
+      // 町名がなく、市区町村名のすぐ後ろに番地がくる住所
+      if (!/^\d/.test(r)) return [];
+      cities.forEach(function(city){
+        var rows = pref.cities[city];
+        var direct = rows.filter(function(row){ return row.note === '#'; });
+        (direct.length ? direct : rows.filter(function(row){ return row.note === '*'; })).forEach(function(row){
+          best.push({ city: city, row: row });
+        });
+      });
+      return best;
+    }
+    if (best.length === 1) return best;
+    var after = target.slice(bestLen), num = readNumbers(after);
+    var verdicts = best.map(function(b){ return noteVerdict(b.row.note, after, num, aza); });
+    var yes = best.filter(function(b, i){ return verdicts[i] === 'yes'; });
+    if (yes.length) return yes;
+    var maybe = best.filter(function(b, i){ return verdicts[i] !== 'no'; });
+    return maybe.length ? maybe : best;
+  }
+  function uniqueBy(list, keyOf){
+    var seen = Object.create(null);
+    return list.filter(function(item){
+      var key = keyOf(item);
+      if (seen[key]) return false;
+      return (seen[key] = true);
+    });
+  }
+
+  // 郵便番号（7桁）→ 住所の候補 [{ zip, address }]
+  function lookupZip(digits){
+    return loadZipIndex().then(function(index){
+      var codes = index.z[digits.slice(0, 3)] || [];
+      return Promise.all(codes.map(loadZipPref)).then(function(prefs){
+        var found = [];
+        prefs.forEach(function(pref){
+          Object.keys(pref.cities).forEach(function(city){
+            pref.cities[city].forEach(function(row){
+              if (row.zip !== digits) return;
+              var town = row.note === '#' || row.note === '*' ? '' : row.town;
+              found.push({ zip: row.zip, address: pref.name + city + town });
+            });
+          });
+        });
+        return uniqueBy(found, function(f){ return f.address; });
+      });
+    });
+  }
+  // 住所 → 郵便番号の候補 [{ zip, label }]（都道府県を省いた住所でも引ける）
+  function lookupAddress(text){
+    return loadZipIndex().then(function(){
+      var p = prefOf(normAddr(text));
+      var m = matchCities(p.rest, p.code);
+      if (!m) return [];
+      if (!stripAza(m.rest)) { var none = []; none.cityOnly = true; return none; }
+      var byCode = {};
+      m.hits.forEach(function(h){
+        var list = byCode[h.code] || (byCode[h.code] = []);
+        if (list.indexOf(h.city) < 0) list.push(h.city);
+      });
+      var codes = Object.keys(byCode).map(Number);
+      return Promise.all(codes.map(loadZipPref)).then(function(prefs){
+        var found = [];
+        prefs.forEach(function(pref){
+          matchTown(pref, byCode[pref.code], m.rest).forEach(function(b){
+            found.push({ code: pref.code, prefName: pref.name, city: b.city, row: b.row });
+          });
+        });
+        // 同じ名前の市町村がほかの県にもあるときは、営業所の県・九州のものを先に使う
+        var officePref = prefOf(normAddr(OFFICE && OFFICE.address)).code;
+        function rank(code){ return code === officePref ? 0 : (code >= 40 && code <= 47 ? 1 : 2); }
+        var top = Math.min.apply(null, found.map(function(f){ return rank(f.code); }));
+        found = found.filter(function(f){ return rank(f.code) === top; });
+        var manyPrefs = uniqueBy(found, function(f){ return f.code; }).length > 1;
+        return uniqueBy(found, function(f){ return f.row.zip; }).map(function(f){
+          var note = f.row.note && f.row.note !== '*' && f.row.note !== '#' ? '（' + f.row.note + '）' : '';
+          return { zip: f.row.zip, label: (manyPrefs ? f.prefName : '') + f.city + f.row.town + note };
+        });
+      });
+    });
+  }
+
+  // ---------- 郵便番号 ⇄ 住所：画面 ----------
+  function setZipStatus(message, warn, choices){
+    zipStatus.textContent = '';
+    zipStatus.classList.toggle('is-warn', !!warn);
+    zipStatus.classList.toggle('hidden', !message);
+    if (!message) return;
+    var text = document.createElement('div');
+    text.textContent = message;
+    zipStatus.appendChild(text);
+    if (choices && choices.length) {
+      var box = document.createElement('div');
+      box.className = 'zip-choices';
+      choices.forEach(function(choice){
+        var btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'zip-choice';
+        btn.textContent = choice.label;
+        btn.addEventListener('click', choice.action);
+        box.appendChild(btn);
+      });
+      zipStatus.appendChild(box);
+    }
+  }
+  function zipLoadFailed(){
+    setZipStatus('郵便番号のデータを読み込めませんでした。インターネットの接続を確かめて、もう一度入力してください。', true);
+  }
+  // auto … 自動で入れた部分（町名まで）。後ろにユーザーが番地を足しても、郵便番号を直せば町名までを入れ替える
+  function putAddress(address, auto){
+    addr1Input.value = address;
+    zipAuto.addr = auto || address;
+    addr1Input.removeAttribute('aria-invalid');
+    renderAll();
+  }
+  function putZip(digits){
+    zipInput.value = formatZip(digits);
+    zipAuto.zip = zipInput.value;
+    zipLooked = digits;
+    zipInput.removeAttribute('aria-invalid');
+    renderAll();
+  }
+  function focusAddressEnd(){
+    addr1Input.focus();
+    var n = addr1Input.value.length;
+    try { addr1Input.setSelectionRange(n, n); } catch(e){}
+  }
+  function addressIsMine(){
+    var current = cleanText(addr1Input.value);
+    return !!current && current !== zipAuto.addr;
+  }
+
+  // 郵便番号を7桁入れたら住所を出す
+  function zipToAddress(){
+    var digits = zipDigits(zipInput.value);
+    if (digits.length !== 7) {
+      zipLooked = '';
+      if (!digits) setZipStatus('');
+      return;
+    }
+    if (digits === zipLooked) return;
+    zipLooked = digits;
+    var seq = ++zipSeq;
+    lookupZip(digits).then(function(found){
+      if (seq !== zipSeq) return;
+      var shown = '〒' + formatZip(digits);
+      if (!found.length) {
+        setZipStatus(shown + ' の住所は見つかりませんでした。番号をご確認ください（事業所の個別番号は出ません）。', true);
+        return;
+      }
+      var typing = document.activeElement === zipInput;
+      function choose(address){
+        return function(){ putAddress(address); setZipStatus(''); focusAddressEnd(); };
+      }
+      if (found.length > 1) {
+        setZipStatus(shown + ' には町名がいくつかあります。お送りする住所の町名を選んでください。', false,
+          found.map(function(f){ return { label: f.address, action: choose(f.address) }; }));
+        return;
+      }
+      var address = found[0].address;
+      var current = cleanText(addr1Input.value);
+      if (!addressIsMine()) {
+        putAddress(address);
+        setZipStatus('住所に「' + address + '」を入れました。続けて番地・号を入力してください。');
+        if (typing) focusAddressEnd();
+        return;
+      }
+      if (zipAuto.addr && current.indexOf(zipAuto.addr) === 0) {
+        if (zipAuto.addr === address) { setZipStatus(''); return; }
+        putAddress(address + current.slice(zipAuto.addr.length), address);
+        setZipStatus('住所の町名までを「' + address + '」に入れ替えました。番地をご確認ください。');
+        return;
+      }
+      // 住所を先に入れていたら、合っているかだけ確かめる
+      return lookupAddress(addr1Input.value).then(function(results){
+        if (seq !== zipSeq) return;
+        if (results.some(function(r){ return r.zip === digits; })) { setZipStatus(''); return; }
+        setZipStatus(shown + ' の住所は「' + address + '」です。入力した住所と合っていないようです。', true,
+          [{ label: '住所を「' + address + '」に置き換える', action: choose(address) }]);
+      });
+    }).catch(function(){
+      if (seq !== zipSeq) return;
+      zipLooked = '';
+      zipLoadFailed();
+    });
+  }
+
+  // 住所を入れ終えたら郵便番号を出す（郵便番号が空か、自動で入れたままのとき）
+  function addressToZip(){
+    var text = cleanText(addr1Input.value);
+    // 「〒824-0043 福岡県…」のように郵便番号ごと貼り付けたら、郵便番号の欄へ分ける
+    var pasted = /^(?:〒\s*([0-9０-９]{3})\s*[-－ー‐−]?\s*([0-9０-９]{4})|([0-9０-９]{3})\s*[-－ー‐−]\s*([0-9０-９]{4}))\s*(.+)$/.exec(text);
+    if (pasted && (!zipDigits(zipInput.value) || zipInput.value === zipAuto.zip)) {
+      putZip(zipDigits((pasted[1] || pasted[3]) + (pasted[2] || pasted[4])));
+      text = pasted[5];
+      addr1Input.value = text;
+      zipAuto.addr = '';
+      renderAll();
+    }
+    if (!text) return;
+    var seq = ++zipSeq;
+    lookupAddress(text).then(function(results){
+      if (seq !== zipSeq) return;
+      var digits = zipDigits(zipInput.value);
+      var zipIsAuto = !digits || zipInput.value === zipAuto.zip;
+      if (!results.length) {
+        if (digits) setZipStatus('');
+        else if (results.cityOnly) setZipStatus('町名まで入力すると、郵便番号が自動で入ります。');
+        else setZipStatus('住所から郵便番号を見つけられませんでした。市区町村・町名をご確認いただくか、郵便番号を入力してください。', true);
+        return;
+      }
+      if (digits && results.some(function(r){ return r.zip === digits; })) { setZipStatus(''); return; }
+      function choose(zip){
+        return function(){ putZip(zip); setZipStatus(''); };
+      }
+      if (results.length === 1) {
+        var zip = results[0].zip;
+        if (zipIsAuto) {
+          putZip(zip);
+          setZipStatus('住所から郵便番号「〒' + formatZip(zip) + '」を入れました。');
+        } else {
+          setZipStatus('住所から調べた郵便番号は 〒' + formatZip(zip) + ' です（いまの入力は 〒' + formatZip(digits) + '）。', true,
+            [{ label: '〒' + formatZip(zip) + ' に直す', action: choose(zip) }]);
+        }
+        return;
+      }
+      if (zipIsAuto && digits) { zipInput.value = ''; zipAuto.zip = ''; zipLooked = ''; renderAll(); }
+      setZipStatus('この住所に合う郵便番号がいくつかあります。番地・丁目に合うものを選んでください。', !zipIsAuto,
+        results.map(function(r){ return { label: '〒' + formatZip(r.zip) + '　' + r.label, action: choose(r.zip) }; }));
+    }).catch(function(){
+      if (seq !== zipSeq) return;
+      if (!zipDigits(zipInput.value)) zipLoadFailed();
+    });
+  }
+  function resetZipLookup(){
+    zipAuto.zip = zipAuto.addr = '';
+    zipLooked = '';
+    zipSeq++;
+    setZipStatus('');
   }
 
   // ---------- イベント ----------
@@ -1618,7 +2032,21 @@
   zipInput.addEventListener('change', function(){
     if (zipDigits(zipInput.value).length === 7) zipInput.value = formatZip(zipInput.value);
     renderAll();
+    zipToAddress();
   });
+  // 7桁入れたらすぐ「824-0012」の形にして住所を出す（日本語入力の変換中は待つ）
+  function onZipTyped(){
+    var digits = zipDigits(zipInput.value);
+    var atEnd = zipInput.selectionStart === zipInput.value.length;
+    if (digits.length === 7 && atEnd && zipInput.value !== formatZip(digits)) {
+      zipInput.value = formatZip(digits);
+      renderAll();
+    }
+    zipToAddress();
+  }
+  zipInput.addEventListener('input', function(e){ if (!e.isComposing) onZipTyped(); });
+  zipInput.addEventListener('compositionend', onZipTyped);
+  addr1Input.addEventListener('change', addressToZip);
   dateInput.addEventListener('change', renderAll);
   dateInput.addEventListener('input', renderAll);
   eraSelect.addEventListener('change', function(){

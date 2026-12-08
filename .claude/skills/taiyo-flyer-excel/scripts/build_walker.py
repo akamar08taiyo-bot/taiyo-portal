@@ -58,6 +58,7 @@ UNITS_SHEET = "単位数入力"
 UNIT_BLANK = "（　　　）単位／月"   # 単位数が空欄のときの表示（下線はExcelで欠けるので括弧にする）
 
 COMPANY = "太陽シルバーサービス株式会社 "
+BLANK = "　"   # 担当者名・携帯番号の空欄（見出しの文字を表示させるため全角スペース1つ）
 OFFICE_FIRST = 6
 OFFICE_LAST = OFFICE_FIRST + len(OFFICES) - 1
 
@@ -223,7 +224,8 @@ def make_units_sheet(wb, products):
 # ---------------------------------------------------------------- チラシの連絡先
 def wire_contacts(ws):
     """表面の連絡先の営業所名を一覧から選べるようにし、住所・TEL・FAXと裏面をそれに合わせる。
-    担当者名・携帯番号は表面のセルをそのまま書き換える（裏面は表面を表示）。"""
+    担当者名・携帯番号は空欄で渡し、各担当者が表面のセルに自分で入力する（裏面は表面を表示）。
+    「担当者 」「担当携帯 」の文字はセルの表示形式で付けるので、名前・番号だけ入力すればよい。"""
     office_cells = sorted(find_cells(ws, COMPANY.strip()), key=lambda c: c.row)
     assert len(office_cells) == 2, [c.coordinate for c in office_cells]
     front, back = office_cells[0].row, office_cells[1].row
@@ -253,13 +255,26 @@ def wire_contacts(ws):
     dv.add(key.replace("$", ""))
     ws.add_data_validation(dv)
 
+    # 表面：担当者名・携帯番号は空欄（全角スペース1つ）。見出しは表示形式で付ける。
+    labels = {staff_c: "担当者 ", mob_c: "担当携帯 "}
+    prompts = {staff_c: ("担当者名", "自分の名前だけ入力します（例：山田 太郎）。「担当者」の文字は自動で付きます。裏面にも同じ名前が出ます。"),
+               mob_c: ("担当携帯", "携帯電話の番号を入力します（例：090-1234-5678）。「担当携帯」の文字は自動で付きます。裏面にも同じ番号が出ます。")}
+    for col, label in labels.items():
+        c = ws[f"{col}{front + 1}"]
+        c.value = BLANK
+        c.number_format = f'"{label}"@'
+        title, text = prompts[col]
+        tip = DataValidation(allow_blank=True, showInputMessage=True, promptTitle=title, prompt=text)
+        tip.add(f"{col}{front + 1}")
+        ws.add_data_validation(tip)
+
     # 裏面：表面と同じものを表示
     ws[f"B{back}"] = f"={key}"
     ws[f"B{back + 1}"] = f"=$B${front + 1}"
     for col in (tel_c, fax_c):
         ws[f"{col}{back}"] = f"=${col}${front}"
-    for col in (staff_c, mob_c):
-        ws[f"{col}{back + 1}"] = f'=${col}${front + 1}&""'
+    for col, label in labels.items():
+        ws[f"{col}{back + 1}"] = f'="{label}"&${col}${front + 1}'
 
     # 住所などが長い営業所でも枠からはみ出さないよう、縮小して全体を表示
     for r in (front, front + 1, back, back + 1):

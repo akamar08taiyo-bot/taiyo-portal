@@ -210,6 +210,7 @@
   .c-ocean{background:#15627c}
   .c-brown{background:#9a5b2e}
   .c-green{background:#15803d}
+  .c-navy{background:#1f3864}
 
   .tile-usage{margin-top:2px;border-top:1px solid var(--line);padding-top:10px;}
   .tile-usage summary{cursor:pointer;list-style:none;display:flex;align-items:center;gap:5px;
@@ -395,6 +396,7 @@
     receipt: '<path d="M6 2h12v19l-3-2-3 2-3-2-3 2V2z"/><path d="M9 7h6M9 11h6M9 15h4"/>',
     package: '<path d="M21 8l-9-5-9 5 9 5 9-5z"/><path d="M3 8v8l9 5 9-5V8"/><path d="M12 13v8"/>',
     trendingUp: '<path d="M3 17l6-6 4 4 8-8"/><path d="M17 7h4v4"/>',
+    barChart: '<path d="M3 21h18"/><rect x="5" y="11" width="3.5" height="7" rx=".5"/><rect x="10.25" y="5" width="3.5" height="13" rx=".5"/><rect x="15.5" y="8" width="3.5" height="10" rx=".5"/>',
     calendar: '<rect x="3" y="4" width="18" height="17" rx="2"/><path d="M7 2v4M17 2v4M3 9h18"/>',
     report: '<path d="M6 2h9l4 4v16H6z"/><path d="M14 2v5h5M9 13h6M9 17h6M9 9h2"/>',
     flyer: '<rect x="4" y="3" width="16" height="18" rx="1.5"/><path d="M8 8h8M8 12h8M8 16h5"/><circle cx="16.5" cy="16.5" r="2.5"/>',
@@ -492,6 +494,15 @@
         'ログイン後、タイトル横のボタンからExcelを取り込みます（売上状況報告書・担当別売上実績・商品分類別販売売上・居宅別売上推移表・訪問ログに対応）',
         '「営業月報」タブで担当者ごとの月次数字を入力・確認できます',
         '「実績分析」「居宅売上推移分析」「商品販売分析」タブで多角的に確認できます'
+      ] },
+    { name:'営業売上管理', desc:'販売・レンタルの売上と営業報告の集計・分析', icon:'barChart', color:'c-navy',
+      url:'eigyo-uriage/index.html', ready:true,
+      usage:[
+        'Google アカウントでログインします（受注残・進捗管理と同じ登録です。まだの人はログイン後の画面から利用を申請し、承認されると使えます）',
+        '右上の「📥 資料の取り込み」から、売上状況報告書・営業所・担当別売上実績・販売区分・商品分類別 販売売上・特価ベッド契約台数（Excel）と売上照会検索結果（CSV）を取り込みます。まとめて選べます',
+        '取り込むと、販売売上管理・レンタル売上管理・営業報告管理の数字にすぐ反映されます。資料が足りない画面は「データ待ち」と出ます',
+        '新しい月の資料を取り込むと新しいものに入れかわります（売上状況報告書・商品分類別は月ごとに12か月分まで残ります）。いらない資料は取り込みの画面の「消す」で消せます',
+        '取り込んだ資料はその端末の中だけに残ります（ほかの端末・ほかの人には届きません）'
       ] },
     { name:'チラシ作成（レンタル）', desc:'ケアマネジャー様向けチラシの作成・印刷', icon:'flyer', color:'c-cyan',
       url:'https://akamar08taiyo-bot.github.io/taiyo-chirashi/', ready:true,
